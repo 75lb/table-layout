@@ -23,7 +23,7 @@ Recordset data in (array of objects), text table out.
 
 - data <code>Array.&lt;object&gt;</code> - input data
 - [options] <code>object</code> - optional settings
-    - [.maxWidth] <code>number</code> - maximum width of layout
+    - [.maxWidth] <code>number</code> - maximum width of layout in terminal columns
     - [.noWrap] <code>boolean</code> - disable wrapping on all columns
     - [.noTrim] <code>boolean</code> - disable line-trimming
     - [.break] <code>boolean</code> - enable word-breaking on all columns
