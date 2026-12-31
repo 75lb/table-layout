@@ -1,6 +1,9 @@
 'use strict';
 
 var arrayify = require('array-back');
+var isFullwidth = require('is-fullwidth-code-point');
+var emoji = require('unicode-segmenter/emoji');
+var grapheme = require('unicode-segmenter/grapheme');
 var wrap = require('wordwrapjs');
 
 const _value = new WeakMap();
@@ -57,6 +60,97 @@ class Rows {
 }
 
 /**
+ * @module ansi
+ */
+
+const ansiEscapeSequence = /(\u001b.*?m)/g; // eslint-disable-line no-control-regex
+
+function remove (input) {
+  return input.replace(ansiEscapeSequence, '')
+}
+
+function has (input) {
+  return input.includes('\u001b')
+}
+
+function split (input) {
+  return input.split(ansiEscapeSequence)
+}
+
+const nonAscii = /[^\p{ASCII}]/u;
+
+function characterWidth (character) {
+  if (/^[\p{Mark}\p{Default_Ignorable_Code_Point}]/u.test(character)) return 0
+  const first = character.codePointAt(0);
+  if (emoji.isEmojiPresentation(first) || /[\p{Emoji_Modifier}\uFE0F\u20E3]/u.test(character)) return 2
+  return isFullwidth(first) ? 2 : 1
+}
+
+function displayWidth (value = '') {
+  if (/^[ -~]*$/.test(value)) return value.length
+  const text = remove(value);
+  if (!nonAscii.test(text)) return text.length
+  let width = 0;
+  for (const character of grapheme.splitGraphemes(text)) width += characterWidth(character);
+  return width
+}
+
+function wrapLines (value, options) {
+  // wordwrapjs measures and splits by UTF-16 code units. Keep its fast path
+  // for ASCII and reuse its word boundaries for other text.
+  const safeToSplit = !options.break || (options.width >= 1 && !has(value));
+  if (safeToSplit && !nonAscii.test(value)) return wrap.lines(value, options)
+  const trim = text => options.noTrim ? text : text.trim();
+
+  return value.split(/\r?\n/).flatMap(line => {
+    const lines = [];
+    let current = '';
+    let used = 0;
+
+    function finish () {
+      const text = trim(current);
+      if (text) lines.push(text);
+      current = '';
+      used = 0;
+    }
+
+    function append (text, width) {
+      if (used && width && used + width > options.width) finish();
+      current += text;
+      used += width;
+    }
+
+    for (const word of wrap.getChunks(trim(line))) {
+      const width = displayWidth(word);
+      if (options.break && width > options.width) {
+        finish();
+        let prefix = '';
+        for (const part of split(word)) {
+          if (part.startsWith('\u001b')) {
+            // Keep colour changes with the next character and resets with the last.
+            prefix += part;
+            if (['\u001b[m', '\u001b[0m', '\u001b[39m', '\u001b[49m'].includes(part)) {
+              append(prefix, 0);
+              prefix = '';
+            }
+          } else {
+            for (const character of grapheme.splitGraphemes(part)) {
+              append(prefix + character, characterWidth(character));
+              prefix = '';
+            }
+          }
+        }
+        append(prefix, 0);
+      } else {
+        append(word, width);
+      }
+    }
+    finish();
+    return lines.length ? lines : ['']
+  })
+}
+
+/**
  * @module padding
  */
 
@@ -67,7 +161,7 @@ class Padding {
   }
 
   length () {
-    return this.left.length + this.right.length
+    return displayWidth(this.left) + displayWidth(this.right)
   }
 }
 
@@ -212,7 +306,6 @@ class Columns {
 
     const width = {
       total: this.totalWidth(),
-      view: maxWidth,
       diff: this.totalWidth() - maxWidth,
       totalFixed: this.totalFixedWidth(),
       totalResizable: Math.max(maxWidth - this.totalFixedWidth(), 0)
@@ -266,20 +359,6 @@ class Columns {
 }
 
 /**
- * @module ansi
- */
-
-const ansiEscapeSequence = /\u001b.*?m/g;
-
-function remove (input) {
-  return input.replace(ansiEscapeSequence, '')
-}
-
-function has (input) {
-  return ansiEscapeSequence.test(input)
-}
-
-/**
  * Array of arrays in.. Returns the length of the longest one
  * @returns {number}
  * @private
@@ -290,15 +369,19 @@ function getLongestArray (arrays) {
 }
 
 function padCell (cellValue, padding, width) {
-  const ansiLength = cellValue.length - remove(cellValue).length;
   cellValue = cellValue || '';
-  return (padding.left || '') +
-  cellValue.padEnd(width - padding.length() + ansiLength) + (padding.right || '')
+  const spaces = width - padding.length() - displayWidth(cellValue);
+  return (padding.left || '') + cellValue + ' '.repeat(Math.max(0, spaces)) + (padding.right || '')
 }
 
-function getLongestWord (line) {
-  const words = wrap.getChunks(line);
-  return words.reduce((max, word) => Math.max(word.length, max), 0)
+function getLongestWord (line, breakWords) {
+  // When breaking words the smallest indivisible unit is one grapheme.
+  if (breakWords && /^[ -~]+$/.test(line)) return 1
+  const words = breakWords ? grapheme.splitGraphemes(line) : wrap.getChunks(line);
+  const measure = breakWords ? characterWidth : displayWidth;
+  let longest = 0;
+  for (const word of words) longest = Math.max(measure(word), longest);
+  return longest
 }
 
 function removeEmptyColumns (data) {
@@ -355,7 +438,7 @@ class Table {
   /**
    * @param {object[]} - input data
    * @param [options] {object} - optional settings
-   * @param [options.maxWidth] {number} - maximum width of layout
+   * @param [options.maxWidth] {number} - maximum width of layout in terminal columns
    * @param [options.noWrap] {boolean} - disable wrapping on all columns
    * @param [options.noTrim] {boolean} - disable line-trimming
    * @param [options.break] {boolean} - enable word-breaking on all columns
@@ -404,10 +487,6 @@ class Table {
       column.padding = options.padding;
       column.noWrap = options.noWrap;
       column.break = options.break;
-      if (options.break) {
-        /* Force column to be wrappable */
-        column.contentWrappable = true;
-      }
     }
 
     /* load column properties from options.columns */
@@ -421,13 +500,8 @@ class Table {
         column.width = optionColumn.width;
         column.maxWidth = optionColumn.maxWidth;
         column.minWidth = optionColumn.minWidth;
-        column.noWrap = optionColumn.noWrap;
-        column.break = optionColumn.break;
-
-        if (optionColumn.break) {
-          /* Force column to be wrappable */
-          column.contentWrappable = true;
-        }
+        if (optionColumn.noWrap !== undefined) column.noWrap = optionColumn.noWrap;
+        if (optionColumn.break !== undefined) column.break = optionColumn.break;
 
         column.get = optionColumn.get;
       }
@@ -444,18 +518,15 @@ class Table {
           cellValue = remove(cellValue);
         }
 
-        /* Update column content width if this if this cell is wider */
-        if (cellValue.length > column.contentWidth) {
-          column.contentWidth = cellValue.length;
-        }
+        column.contentWidth = Math.max(column.contentWidth, displayWidth(cellValue));
 
         /* Update column minContentWidth if this cell has a longer word */
-        const longestWord = getLongestWord(cellValue);
+        const longestWord = getLongestWord(cellValue, column.break && !column.noWrap);
         if (longestWord > column.minContentWidth) {
           column.minContentWidth = longestWord;
         }
         if (!column.contentWrappable) {
-          column.contentWrappable = wrap.isWrappable(cellValue);
+          column.contentWrappable = column.break || wrap.isWrappable(cellValue);
         }
       }
     }
@@ -473,7 +544,7 @@ class Table {
         if (column.noWrap) {
           line.push(cell.value.split(/\r\n?|\n/));
         } else {
-          line.push(wrap.lines(cell.value, {
+          line.push(wrapLines(cell.value, {
             width: column.wrappedContentWidth,
             break: column.break,
             noTrim: this.options.noTrim

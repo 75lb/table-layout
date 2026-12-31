@@ -19,7 +19,7 @@ $ npm install --save table-layout
 
 ## Display an array of objects as a table
 
-Trivial example. Read a JSON file from disk and output a table with a maximum width (in characters) of 60.
+Trivial example. Read a JSON file from disk and output a table with a maximum width of 60 terminal columns.
 
 ```js
 import Table from 'table-layout'
@@ -82,6 +82,15 @@ This is the output:
         error when installing discord.js
         with .log
 ```
+
+## Text width
+
+Widths include padding. For example, `東京` and `abcd` both occupy four terminal columns.
+Emoji such as 👩🏽‍🔬 occupy two columns. Combining accents and ANSI colour codes add no width.
+Some characters can appear wider or narrower depending on the terminal.
+
+Set `break: true` to wrap long words, including text without spaces. A character and its accents
+or a joined emoji stay together even if the column is too narrow to fit them.
 
 ## Cherry-picked and computed values
 

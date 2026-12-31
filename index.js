@@ -4,6 +4,7 @@ import wrap from 'wordwrapjs'
 import Cell from './lib/cell.js'
 import arrayify from 'array-back'
 import * as ansi from './lib/ansi.js'
+import { displayWidth, wrapLines } from './lib/width.js'
 import { removeEmptyColumns, getLongestWord, getLongestArray, padCell, applyDefaultValues } from './lib/util.js'
 
 /**
@@ -18,7 +19,7 @@ class Table {
   /**
    * @param {object[]} - input data
    * @param [options] {object} - optional settings
-   * @param [options.maxWidth] {number} - maximum width of layout
+   * @param [options.maxWidth] {number} - maximum width of layout in terminal columns
    * @param [options.noWrap] {boolean} - disable wrapping on all columns
    * @param [options.noTrim] {boolean} - disable line-trimming
    * @param [options.break] {boolean} - enable word-breaking on all columns
@@ -67,10 +68,6 @@ class Table {
       column.padding = options.padding
       column.noWrap = options.noWrap
       column.break = options.break
-      if (options.break) {
-        /* Force column to be wrappable */
-        column.contentWrappable = true
-      }
     }
 
     /* load column properties from options.columns */
@@ -84,13 +81,8 @@ class Table {
         column.width = optionColumn.width
         column.maxWidth = optionColumn.maxWidth
         column.minWidth = optionColumn.minWidth
-        column.noWrap = optionColumn.noWrap
-        column.break = optionColumn.break
-
-        if (optionColumn.break) {
-          /* Force column to be wrappable */
-          column.contentWrappable = true
-        }
+        if (optionColumn.noWrap !== undefined) column.noWrap = optionColumn.noWrap
+        if (optionColumn.break !== undefined) column.break = optionColumn.break
 
         column.get = optionColumn.get
       }
@@ -107,18 +99,15 @@ class Table {
           cellValue = ansi.remove(cellValue)
         }
 
-        /* Update column content width if this if this cell is wider */
-        if (cellValue.length > column.contentWidth) {
-          column.contentWidth = cellValue.length
-        }
+        column.contentWidth = Math.max(column.contentWidth, displayWidth(cellValue))
 
         /* Update column minContentWidth if this cell has a longer word */
-        const longestWord = getLongestWord(cellValue)
+        const longestWord = getLongestWord(cellValue, column.break && !column.noWrap)
         if (longestWord > column.minContentWidth) {
           column.minContentWidth = longestWord
         }
         if (!column.contentWrappable) {
-          column.contentWrappable = wrap.isWrappable(cellValue)
+          column.contentWrappable = column.break || wrap.isWrappable(cellValue)
         }
       }
     }
@@ -136,7 +125,7 @@ class Table {
         if (column.noWrap) {
           line.push(cell.value.split(/\r\n?|\n/))
         } else {
-          line.push(wrap.lines(cell.value, {
+          line.push(wrapLines(cell.value, {
             width: column.wrappedContentWidth,
             break: column.break,
             noTrim: this.options.noTrim
